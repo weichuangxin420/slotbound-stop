@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Slotbound 停转助手</title>
+  <style>
+    :root {
+      --canvas: #eae6f7;
+      --paper: #fbf9ff;
+      --ink: #2b2145;
+      --muted: #665c7d;
+      --line: #d9d1e9;
+      --accent: #503595;
+      --focus: #7555c8;
+      --deck: #29203f;
+      --deck-line: #57466f;
+      --deck-text: #eee8fc;
+      --deck-muted: #c5b7db;
+      --mint: #c9f1bf;
+      color: var(--ink);
+      background: var(--canvas);
+      font: 16px/1.55 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    button, input { font: inherit; }
+    button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+    [hidden] { display: none !important; }
+
+    .shell {
+      width: min(100% - 40px, 960px);
+      margin: clamp(24px, 7vh, 75px) auto;
+    }
+
+    .masthead, .brand, .flag, .deck-head, .actions { display: flex; align-items: center; }
+    .masthead { justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+    .brand { gap: 13px; min-width: 0; }
+    .mark {
+      width: 43px;
+      height: 43px;
+      flex: none;
+      display: grid;
+      place-items: center;
+      border-radius: 11px;
+      color: #c1afea;
+      background: var(--accent);
+    }
+    .matrix {
+      display: grid;
+      grid-template-columns: repeat(3, 5px);
+      gap: 3px;
+    }
+    .matrix i { width: 5px; height: 5px; border-radius: 1px; background: currentColor; }
+    .matrix i:nth-child(3n + 2) { background: var(--matrix-center, #f3ebff); }
+    h1, h2, p { margin: 0; }
+    h1 {
+      font-size: clamp(1.3rem, 4.7vw, 1.8rem);
+      line-height: 1.15;
+      font-weight: 750;
+      letter-spacing: -.025em;
+    }
+    .wordmark { font-family: "Bahnschrift", "Segoe UI", sans-serif; }
+    .flag {
+      flex: none;
+      gap: 8px;
+      min-height: 35px;
+      padding: 5px 12px;
+      border: 1px solid #d1c5e7;
+      border-radius: 999px;
+      background: #f4eefc;
+      color: #584775;
+      font-size: .875rem;
+      font-weight: 650;
+    }
+    .flag::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #8c7ba6; }
+    .flag[data-tone="working"]::before { background: #8a58dc; }
+    .flag[data-tone="good"]::before { background: #417b43; }
+    .flag[data-tone="error"]::before { background: #b44364; }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, .96fr);
+      gap: 12px;
+      padding: 12px;
+      background: #d8cfee;
+      border: 1px solid #cdc0e6;
+      border-radius: 24px;
+      box-shadow: 0 18px 50px #49346b19;
+    }
+    .controls, .deck { min-width: 0; padding: clamp(19px, 3vw, 30px); border-radius: 15px; }
+    .controls { display: flex; flex-direction: column; background: var(--paper); }
+    h2 { font-size: 1.125rem; line-height: 1.35; font-weight: 720; }
+    fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+    legend { padding: 0; }
+    .targets {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .token { position: relative; display: block; min-width: 0; }
+    .token input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .token-content {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-height: 80px;
+      text-align: center;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #f5f0fb;
+      color: #46385f;
+      font-size: .875rem;
+      font-weight: 620;
+      line-height: 1.25;
+      cursor: pointer;
+    }
+    .token-content:hover { border-color: #ab96d4; }
+    .token input:checked + .token-content {
+      color: #402479;
+      background: #ede3ff;
+      border-color: #7959bd;
+      box-shadow: inset 0 0 0 1px #7959bd;
+    }
+    .token input:focus-visible + .token-content { outline: 3px solid var(--focus); outline-offset: 2px; }
+    .token input:disabled + .token-content { cursor: default; }
+    .token input:disabled:not(:checked) + .token-content { opacity: .67; }
+    .token-icon { display: grid; place-items: center; width: 43px; height: 38px; }
+    .token-icon img { width: 43px; height: 43px; image-rendering: pixelated; }
+    .token-icon .matrix { --matrix-center: #5a3d9b; color: #b89edb; }
+    .target-help {
+      color: var(--muted);
+      margin: 13px 0 22px;
+      min-height: 2.95em;
+      font-size: .9rem;
+    }
+    .actions { margin-top: auto; gap: 9px; }
+    .actions button {
+      min-height: 46px;
+      padding: 8px 16px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      color: var(--ink);
+      background: var(--paper);
+      font-weight: 680;
+      cursor: pointer;
+    }
+    .actions .primary {
+      flex: 1;
+      background: var(--accent);
+      border-color: var(--accent);
+      color: white;
+    }
+    .actions button:not(:disabled):hover { border-color: var(--accent); }
+    .actions .primary:not(:disabled):hover { background: #422879; }
+    .actions button:disabled { color: #796e8d; background: #efebf6; border-color: #ddd4ec; cursor: default; }
+    .shortcut { margin-top: 12px; color: var(--muted); font-size: .875rem; }
+    kbd {
+      display: inline-block;
+      padding: 0 5px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: #f2eef8;
+      font: .85em/1.65 "Segoe UI", sans-serif;
+    }
+
+    .deck { color: var(--deck-text); background: var(--deck); }
+    .deck-head { justify-content: space-between; gap: 12px; margin-bottom: 17px; }
+    .count { color: var(--deck-muted); font-size: .875rem; font-variant-numeric: tabular-nums; }
+    .reels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .reel {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      padding: 8px;
+      background: #322748;
+      border: 1px solid var(--deck-line);
+      border-radius: 9px;
+      text-align: center;
+    }
+    .reel-name { color: var(--deck-text); font-weight: 650; font-size: .9rem; }
+    .stack { display: grid; gap: 4px; }
+    .cell {
+      height: 45px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #4a3d61;
+      border-radius: 5px;
+      background: #241a39;
+    }
+    .cell::before { content: ""; grid-area: 1 / 1; width: 8px; height: 3px; border-radius: 1px; background: #635275; }
+    .cell img { width: 40px; height: 40px; grid-area: 1 / 1; image-rendering: pixelated; }
+    .reel-detail { color: var(--deck-muted); font-size: .875rem; line-height: 1.4; }
+    .reel[data-state="pending"] { border-color: #a785e9; }
+    .reel[data-state="confirmed"] { border-color: #9cb89b; }
+    .reel[data-state="confirmed"] .cell { background: #3a394a; border-color: #657267; }
+    .reel[data-state="confirmed"] .cell::before { visibility: hidden; }
+    .reel[data-state="confirmed"] .reel-detail { color: var(--mint); }
+    .message {
+      min-height: 3.1em;
+      margin-top: 18px;
+      padding-top: 12px;
+      border-top: 1px solid var(--deck-line);
+      color: var(--deck-text);
+      font-size: .95rem;
+    }
+    .message[data-tone="error"] { color: #ffd1db; }
+    .message[data-tone="good"] { color: var(--mint); }
+
+    @media (max-width: 690px) {
+      .shell { width: min(100% - 24px, 500px); margin: 14px auto; }
+      .masthead { margin-bottom: 12px; }
+      .mark { width: 36px; height: 36px; }
+      .workspace { grid-template-columns: 1fr; padding: 8px; gap: 8px; }
+      .controls, .deck { padding: 15px; }
+      .targets { gap: 6px; margin-top: 10px; }
+      .token-content { min-height: 62px; gap: 2px; }
+      .token-icon { width: 37px; height: 32px; }
+      .token-icon img { width: 37px; height: 37px; }
+      .target-help { min-height: 0; margin: 8px 0 12px; }
+      .actions button { min-height: 41px; }
+      .shortcut { margin-top: 7px; }
+      .deck-head { margin-bottom: 10px; }
+      .reel { gap: 5px; padding: 6px; }
+      .cell { height: 29px; }
+      .cell img { width: 28px; height: 28px; }
+      .message { min-height: 0; margin-top: 10px; padding-top: 8px; }
+    }
+    @media (max-width: 390px) {
+      .mark { width: 34px; height: 34px; }
+      .brand { gap: 8px; }
+      .flag { padding-inline: 8px; }
+      .targets { gap: 5px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header class="masthead">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><span class="matrix"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+        <h1><span class="wordmark">Slotbound</span> 停转助手</h1>
+      </div>
+      <span class="flag" id="status" role="status">正在连接</span>
+    </header>
+
+    <div class="workspace">
+      <form class="controls" id="controls">
+        <fieldset id="picker">
+          <legend><h2>目标图标</h2></legend>
+          <div class="targets" id="targets"></div>
+        </fieldset>
+        <p class="target-help" id="target-help"></p>
+        <div class="actions">
+          <button class="primary" id="start" type="submit" disabled>开始监听</button>
+          <button id="stop" type="button" disabled>停止监听</button>
+        </div>
+        <p class="shortcut">在游戏里按 <kbd>Esc</kbd> 也可停止监听。</p>
+      </form>
+
+      <section class="deck" aria-labelledby="reel-title">
+        <header class="deck-head">
+          <h2 id="reel-title">转轴状态</h2>
+          <span class="count" id="count">0 / 3 列已确认</span>
+        </header>
+        <div class="reels" id="reels"></div>
+        <p class="message" id="message" aria-live="polite">正在连接本机助手。</p>
+      </section>
+    </div>
+  </main>
+
+  <template id="mark-template">
+    <span class="matrix" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+  </template>
+  <script>
+    const names = {
+      any: "自动", crown: "王冠", shield: "盾牌", bow: "弓箭", mage_hat: "法师帽",
+      spear: "长枪", horse: "马", jester_hat: "小丑帽",
+    };
+    const joker = "jester_hat";
+    const byId = id => document.getElementById(id);
+    const picker = byId("picker");
+    const start = byId("start");
+    const stop = byId("stop");
+    const message = byId("message");
+
+    const symbolPath = name => "/symbols/" + name + ".png";
+    const radios = {};
+    for (const [key, name] of Object.entries(names)) {
+      const card = document.createElement("label");
+      card.className = "token";
+      card.innerHTML = '<input type="radio" name="target"><span class="token-content"><span class="token-icon"></span><span></span></span>';
+      const radio = card.querySelector("input");
+      radio.value = key;
+      radio.checked = key === "any";
+      radios[key] = radio;
+      card.querySelector(".token-content > :last-child").textContent = name;
+      const icon = card.querySelector(".token-icon");
+      if (key === "any") {
+        icon.append(byId("mark-template").content.cloneNode(true));
+      } else {
+        const img = new Image();
+        img.src = symbolPath(key);
+        img.alt = "";
+        icon.append(img);
+      }
+      byId("targets").append(card);
+    }
+
+    const reels = ["左列", "中列", "右列"].map(name => {
+      const reel = document.createElement("div");
+      reel.className = "reel";
+      reel.innerHTML = '<span class="reel-name"></span><div class="stack" aria-hidden="true"></div><span class="reel-detail">等待</span>';
+      reel.querySelector(".reel-name").textContent = name;
+      const stack = reel.querySelector(".stack");
+      const images = Array.from({ length: 3 }, () => {
+        const cell = document.createElement("div");
+        cell.className = "cell";
+        const img = new Image();
+        img.alt = "";
+        img.hidden = true;
+        cell.append(img);
+        stack.append(cell);
+        return img;
+      });
+      byId("reels").append(reel);
+      return { reel, images, detail: reel.querySelector(".reel-detail") };
+    });
+
+    const phases = {
+      idle: ["待启动", "", "点击开始监听，再切回 Slotbound。"],
+      starting: ["连接中", "working", "正在打开游戏窗口的监听。"],
+      waiting_window: ["等待游戏", "working", "把 Slotbound 切到前台，助手就会继续监听。"],
+      waiting_spin: ["等待转动", "working", "等待游戏里的红色 STOP 按钮出现。"],
+      spinning: ["监听中", "working", ""],
+      stopping: ["正在停止", "working", "正在结束这轮监听。"],
+      stopped: ["已停止", "", "监听已结束。"],
+      complete: ["已完成", "good", ""],
+      error: ["需要检查", "error", ""],
+      offline: ["连接中断", "error", "请确认本机助手仍在运行。游戏里可以按 Esc 停止监听。"],
+    };
+
+    let state = null;
+    let connected = true;
+    let sending = false;
+    let revision = 0;
+    let actionError = "";
+
+    function text(node, value) {
+      if (node.textContent !== value) node.textContent = value;
+    }
+
+    function paint() {
+      const busy = Boolean(state?.busy);
+      const phase = connected ? (state?.phase ?? "starting") : "offline";
+      const [label, tone, defaultMessage] = phases[phase];
+      const target = state?.target;
+      const confirmed = state?.confirmed ?? [];
+      if (busy && radios[state.selection]) radios[state.selection].checked = true;
+      picker.disabled = busy || sending;
+      start.disabled = busy || sending || !state || !connected;
+      stop.disabled = !busy || sending || !connected || phase === "stopping";
+      text(byId("status"), label);
+      byId("status").dataset.tone = tone;
+      text(byId("count"), confirmed.length + " / 3 列已确认");
+
+      const selected = picker.querySelector(":checked").value;
+      let help = "自动选择目标。小丑帽可代替任意普通图标。";
+      if (selected === joker) {
+        help = "指定小丑帽时，每格都需要小丑帽。";
+      } else if (selected !== "any" || (busy && target)) {
+        help = "小丑帽也计作" + names[selected === "any" ? target : selected] + "。";
+      }
+      text(byId("target-help"), help);
+
+      let detail = defaultMessage;
+      if (phase === "spinning") {
+        detail = target ? "本轮统一匹配" + names[target] + "。" : "正在等待一组匹配来确定本轮目标。";
+      } else if (phase === "complete") {
+        const goal = target ?? joker;
+        const substitutions = state.symbols?.flat().some(symbol => symbol !== goal);
+        detail = substitutions ? "九格都符合" + names[goal] + "目标。" : "九格都是" + names[goal] + "。";
+      } else if (phase === "error") {
+        detail = state.message;
+      }
+      text(message, actionError || detail);
+      message.dataset.tone = actionError ? "error" : tone;
+
+      for (const [index, column] of reels.entries()) {
+        const locked = confirmed.includes(index);
+        const pending = busy && state?.pending === index;
+        column.reel.dataset.state = locked ? "confirmed" : pending ? "pending" : "waiting";
+        text(column.detail, locked ? "已确认" : pending ? "核对中" : phase === "spinning" ? "寻找三连" : "等待");
+        for (const [row, image] of column.images.entries()) {
+          const symbol = state?.symbols?.[index]?.[row] ?? target;
+          image.hidden = !locked || !symbol;
+          if (!image.hidden && image.getAttribute("src") !== symbolPath(symbol)) {
+            image.src = symbolPath(symbol);
+            image.title = names[symbol];
+          }
+        }
+      }
+    }
+
+    async function poll() {
+      const token = revision;
+      if (!sending) {
+        try {
+          const response = await fetch("/api/state", { cache: "no-store" });
+          if (!response.ok) throw new Error("State request failed");
+          const result = await response.json();
+          if (token === revision) {
+            state = result;
+            connected = true;
+            paint();
+          }
+        } catch {
+          if (token === revision) {
+            connected = false;
+            paint();
+          }
+        }
+      }
+      setTimeout(poll, state?.busy ? 320 : 750);
+    }
+
+    async function control(path, payload) {
+      if (sending) return;
+      sending = true;
+      revision += 1;
+      actionError = "";
+      paint();
+      try {
+        const response = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        state = result;
+        connected = true;
+      } catch (error) {
+        actionError = error.message === "Failed to fetch" ? "连接中断。请重启本机助手。" : error.message;
+      } finally {
+        sending = false;
+        paint();
+      }
+    }
+
+    picker.addEventListener("change", paint);
+    byId("controls").addEventListener("submit", event => {
+      event.preventDefault();
+      if (!start.disabled) control("/api/start", { target: picker.querySelector(":checked").value });
+    });
+    stop.addEventListener("click", () => control("/api/stop", {}));
+    paint();
+    poll();
+  </script>
+</body>
+</html>

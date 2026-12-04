@@ -1,0 +1,6 @@
+/.slotbound-calibration/
+/slotbound_symbols.npz
+/slotbound_symbols.npz.tmp
+.venv/
+__pycache__/
+*.pyc
