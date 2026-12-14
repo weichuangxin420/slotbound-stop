@@ -95,6 +95,15 @@
     h2 { font-size: 1.125rem; line-height: 1.35; font-weight: 720; }
     fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
     legend { padding: 0; }
+    .mode-options {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .mode-options .token-content { min-height: 40px; }
+    #picker { margin-top: 18px; }
+    #talent-picker { margin: 18px 0 16px; }
     .targets {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -139,6 +148,23 @@
       min-height: 2.95em;
       font-size: .9rem;
     }
+    .talent-settings {
+      display: grid;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .talent-settings label { color: var(--muted); font-size: .9rem; }
+    .talent-target {
+      width: 100%;
+      min-height: 42px;
+      padding: 7px 10px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      color: var(--ink);
+      background: #f5f0fb;
+    }
+    .talent-target:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+    .talent-note { margin: 0; color: var(--muted); font-size: .84rem; line-height: 1.45; }
     .actions { margin-top: auto; gap: 9px; }
     .actions button {
       min-height: 46px;
@@ -172,6 +198,15 @@
     .deck { color: var(--deck-text); background: var(--deck); }
     .deck-head { justify-content: space-between; gap: 12px; margin-bottom: 17px; }
     .count { color: var(--deck-muted); font-size: .875rem; font-variant-numeric: tabular-nums; }
+    .round-target {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 12px;
+      color: var(--deck-muted);
+      font-size: .875rem;
+    }
+    .round-target strong { color: var(--deck-text); }
     .reels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
     .reel {
       display: flex;
@@ -212,6 +247,26 @@
     }
     .message[data-tone="error"] { color: #ffd1db; }
     .message[data-tone="good"] { color: var(--mint); }
+    .talent-panel { display: grid; gap: 12px; }
+    .talent-panel[hidden] { display: none; }
+    .talent-summary { margin: 0; color: var(--deck-muted); line-height: 1.5; }
+    .talent-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .talent-list li {
+      padding: 5px 9px;
+      border: 1px solid #66587c;
+      border-radius: 999px;
+      color: var(--deck-text);
+      background: #322748;
+      font-size: .88rem;
+    }
+    .talent-empty { color: var(--deck-muted); }
 
     @media (max-width: 690px) {
       .shell { width: min(100% - 24px, 500px); margin: 14px auto; }
@@ -252,9 +307,27 @@
 
     <div class="workspace">
       <form class="controls" id="controls">
+        <fieldset id="mode-picker">
+          <legend><h2>监听模式</h2></legend>
+          <div class="mode-options">
+            <label class="token"><input type="radio" id="single-mode" name="mode" value="single" checked><span class="token-content">单轮</span></label>
+            <label class="token"><input type="radio" id="continuous-mode" name="mode" value="continuous"><span class="token-content">长期运行</span></label>
+            <label class="token"><input type="radio" id="talent-mode" name="mode" value="talent"><span class="token-content">刷天赋</span></label>
+          </div>
+        </fieldset>
         <fieldset id="picker">
-          <legend><h2>目标图标</h2></legend>
+          <legend><h2 id="target-title">目标图标</h2></legend>
           <div class="targets" id="targets"></div>
+        </fieldset>
+        <fieldset id="talent-picker" hidden>
+          <legend><h2>目标天赋</h2></legend>
+          <div class="talent-settings">
+            <input class="talent-target" id="talent-target" type="text" value="血浴、多才多艺" aria-label="目标天赋名称" aria-describedby="talent-names-help">
+            <p class="talent-note" id="talent-names-help">多个名称用顿号或逗号分隔，命中任一目标就停在转职界面。</p>
+            <label><input id="collect-talents" type="checkbox" checked> 收集所有已识别天赋</label>
+            <label><input id="collect-only" type="checkbox"> 仅收集天赋，持续重开</label>
+            <p class="talent-note">每轮每张卡的天赋图标最多悬浮一次。刷目标时，两张都明确不匹配才重开。没有命中且有天赋读不清时，助手会结束监听并留在转职界面。</p>
+          </div>
         </fieldset>
         <p class="target-help" id="target-help"></p>
         <div class="actions">
@@ -269,7 +342,12 @@
           <h2 id="reel-title">转轴状态</h2>
           <span class="count" id="count">0 / 3 列已确认</span>
         </header>
+        <p class="round-target" id="round-target" hidden><span>本轮目标</span><strong id="round-target-name"></strong></p>
         <div class="reels" id="reels"></div>
+        <div class="talent-panel" id="talent-panel" hidden>
+          <p class="talent-summary" id="talent-summary">尚未识别到天赋。</p>
+          <ul class="talent-list" id="talent-list"></ul>
+        </div>
         <p class="message" id="message" aria-live="polite">正在连接本机助手。</p>
       </section>
     </div>
@@ -286,9 +364,22 @@
     const joker = "jester_hat";
     const byId = id => document.getElementById(id);
     const picker = byId("picker");
+    const talentPicker = byId("talent-picker");
+    const talentTarget = byId("talent-target");
+    const collectTalents = byId("collect-talents");
+    const collectOnly = byId("collect-only");
+    const modePicker = byId("mode-picker");
+    const modeRadios = {
+      single: byId("single-mode"),
+      continuous: byId("continuous-mode"),
+      talent: byId("talent-mode"),
+    };
     const start = byId("start");
     const stop = byId("stop");
     const message = byId("message");
+    const talentPanel = byId("talent-panel");
+    const talentSummary = byId("talent-summary");
+    const talentList = byId("talent-list");
 
     const symbolPath = name => "/symbols/" + name + ".png";
     const radios = {};
@@ -339,7 +430,13 @@
       waiting_window: ["等待游戏", "working", "把 Slotbound 切到前台，助手就会继续监听。"],
       waiting_spin: ["等待转动", "working", "等待游戏里的红色 STOP 按钮出现。"],
       spinning: ["监听中", "working", ""],
-      stopping: ["正在停止", "working", "正在结束这轮监听。"],
+      waiting_end: ["等待本轮结束", "working", "等待本轮的 STOP 按钮退出可用状态。"],
+      talent_waiting_window: ["等待游戏", "working", "把 Slotbound 切到前台，助手就会继续刷天赋。"],
+      talent_waiting_screen: ["等待转职", "working", "等待游戏里的“职业转职”界面。"],
+      talent_reading: ["读取天赋", "working", "正在悬浮读取天赋名称。"],
+      talent_rerolling: ["重开中", "working", "当前天赋不符合目标，正在按菜单重开。"],
+      talent_found: ["已找到天赋", "good", "已停在目标天赋界面。"],
+      stopping: ["正在停止", "working", "正在停止监听。"],
       stopped: ["已停止", "", "监听已结束。"],
       complete: ["已完成", "good", ""],
       error: ["需要检查", "error", ""],
@@ -356,49 +453,106 @@
       if (node.textContent !== value) node.textContent = value;
     }
 
+    function updateState(result) {
+      if (!state) {
+        if (modeRadios[result.mode]) modeRadios[result.mode].checked = true;
+        if (result.talent_targets?.length) talentTarget.value = result.talent_targets.join("、");
+        if (typeof result.collect_talents === "boolean") collectTalents.checked = result.collect_talents;
+        collectOnly.checked = result.collect_only === true;
+      }
+      state = result;
+      connected = true;
+    }
+
     function paint() {
       const busy = Boolean(state?.busy);
-      const phase = connected ? (state?.phase ?? "starting") : "offline";
-      const [label, tone, defaultMessage] = phases[phase];
-      const target = state?.target;
-      const confirmed = state?.confirmed ?? [];
-      if (busy && radios[state.selection]) radios[state.selection].checked = true;
-      picker.disabled = busy || sending;
-      start.disabled = busy || sending || !state || !connected;
+      const selectedMode = modePicker.querySelector(":checked")?.value ?? state?.mode ?? "single";
+      const effectiveMode = busy ? state?.mode : selectedMode;
+      const continuous = effectiveMode === "continuous";
+      const talentMode = effectiveMode === "talent";
+      const modeState = state?.mode === effectiveMode ? state : null;
+      const phase = connected ? (modeState?.phase ?? (state ? "idle" : "starting")) : "offline";
+      const [label, tone, defaultMessage] = phases[phase] ?? phases.error;
+      const target = modeState?.target;
+      const confirmed = modeState?.confirmed ?? [];
+      const talents = state?.talents ?? [];
+      const talentSupported = Array.isArray(state?.talent_targets);
+      if (busy && !sending && radios[state.selection]) radios[state.selection].checked = true;
+      if (busy && modeRadios[state.mode]) modeRadios[state.mode].checked = true;
+      if (busy && !sending && talentMode && talentSupported) {
+        if (state.talent_targets.length) talentTarget.value = state.talent_targets.join("、");
+        collectTalents.checked = state.collect_talents;
+        collectOnly.checked = state.collect_only === true;
+      }
+      modePicker.disabled = busy || sending;
+      picker.hidden = talentMode;
+      talentPicker.hidden = !talentMode;
+      talentPanel.hidden = !talentMode;
+      picker.disabled = sending || (busy && (!continuous || !connected || phase === "stopping"));
+      collectOnly.disabled = sending || busy || !connected;
+      talentTarget.disabled = collectOnly.disabled || collectOnly.checked;
+      collectTalents.disabled = collectOnly.disabled || collectOnly.checked;
+      start.disabled = busy || sending || !state || !connected || (talentMode && !talentSupported);
       stop.disabled = !busy || sending || !connected || phase === "stopping";
+      text(start, talentMode ? "开始刷天赋" : "开始监听");
       text(byId("status"), label);
       byId("status").dataset.tone = tone;
-      text(byId("count"), confirmed.length + " / 3 列已确认");
+      text(byId("reel-title"), talentMode ? "天赋收集" : "转轴状态");
+      text(byId("count"), talentMode ? talents.length + " 种天赋已记录" : confirmed.length + " / 3 列已确认");
+      byId("reels").hidden = talentMode;
 
-      const selected = picker.querySelector(":checked").value;
+      const editingNextRound = busy && continuous;
+      text(byId("target-title"), editingNextRound ? "下一轮目标" : "目标图标");
+      const roundInProgress = modeState?.phase === "spinning" || modeState?.phase === "waiting_end"
+        || (modeState?.phase === "waiting_window" && (target || confirmed.length || modeState.pending != null));
+      byId("round-target").hidden = !editingNextRound || !roundInProgress;
+      text(byId("round-target-name"), target ? names[target] : "自动");
+
+      const selected = picker.querySelector(":checked")?.value ?? "any";
       let help = "自动选择目标。小丑帽可代替任意普通图标。";
-      if (selected === joker) {
+      if (talentMode) {
+        help = state && connected && !talentSupported ? "请重新打开助手以加载新版刷天赋功能。" : "";
+      } else if (selected === joker) {
         help = "指定小丑帽时，每格都需要小丑帽。";
-      } else if (selected !== "any" || (busy && target)) {
+      } else if (selected !== "any" || (busy && target && !continuous)) {
         help = "小丑帽也计作" + names[selected === "any" ? target : selected] + "。";
       }
       text(byId("target-help"), help);
+      byId("target-help").hidden = !help;
 
       let detail = defaultMessage;
-      if (phase === "spinning") {
+      if (talentMode && phase !== "offline" && phase !== "stopping") {
+        detail = modeState?.message || (phase === "idle" ? "点击开始刷天赋，再切回 Slotbound。" : defaultMessage);
+      } else if (phase === "waiting_spin" && continuous) {
+        detail = modeState.message || "等待转轴滚动并出现可用的 STOP。";
+      } else if (phase === "waiting_end") {
+        detail = modeState.message || defaultMessage;
+      } else if (phase === "spinning") {
         detail = target ? "本轮统一匹配" + names[target] + "。" : "正在等待一组匹配来确定本轮目标。";
       } else if (phase === "complete") {
         const goal = target ?? joker;
-        const substitutions = state.symbols?.flat().some(symbol => symbol !== goal);
+        const substitutions = modeState.symbols?.flat().some(symbol => symbol !== goal);
         detail = substitutions ? "九格都符合" + names[goal] + "目标。" : "九格都是" + names[goal] + "。";
       } else if (phase === "error") {
-        detail = state.message;
+        detail = modeState.message;
       }
-      text(message, actionError || detail);
-      message.dataset.tone = actionError ? "error" : tone;
+      const showActionError = actionError && phase !== "offline" && phase !== "stopping";
+      text(message, showActionError ? actionError : detail);
+      message.dataset.tone = showActionError ? "error" : tone;
 
+      text(talentSummary, talents.length ? "已记录 " + talents.length + " 种天赋" : "尚未识别到天赋。");
+      talentList.replaceChildren(...talents.map(name => {
+        const item = document.createElement("li");
+        item.textContent = name;
+        return item;
+      }));
       for (const [index, column] of reels.entries()) {
         const locked = confirmed.includes(index);
-        const pending = busy && state?.pending === index;
+        const pending = busy && modeState?.pending === index;
         column.reel.dataset.state = locked ? "confirmed" : pending ? "pending" : "waiting";
         text(column.detail, locked ? "已确认" : pending ? "核对中" : phase === "spinning" ? "寻找三连" : "等待");
         for (const [row, image] of column.images.entries()) {
-          const symbol = state?.symbols?.[index]?.[row] ?? target;
+          const symbol = modeState?.symbols?.[index]?.[row] ?? target;
           image.hidden = !locked || !symbol;
           if (!image.hidden && image.getAttribute("src") !== symbolPath(symbol)) {
             image.src = symbolPath(symbol);
@@ -416,8 +570,7 @@
           if (!response.ok) throw new Error("State request failed");
           const result = await response.json();
           if (token === revision) {
-            state = result;
-            connected = true;
+            updateState(result);
             paint();
           }
         } catch {
@@ -444,8 +597,7 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error);
-        state = result;
-        connected = true;
+        updateState(result);
       } catch (error) {
         actionError = error.message === "Failed to fetch" ? "连接中断。请重启本机助手。" : error.message;
       } finally {
@@ -454,10 +606,30 @@
       }
     }
 
-    picker.addEventListener("change", paint);
+    picker.addEventListener("change", event => {
+      if (state?.busy && state.mode === "continuous") {
+        control("/api/selection", { target: event.target.value });
+      } else {
+        paint();
+      }
+    });
+    modePicker.addEventListener("change", () => {
+      actionError = "";
+      paint();
+    });
+    collectOnly.addEventListener("change", () => {
+      if (collectOnly.checked) collectTalents.checked = true;
+      paint();
+    });
     byId("controls").addEventListener("submit", event => {
       event.preventDefault();
-      if (!start.disabled) control("/api/start", { target: picker.querySelector(":checked").value });
+      if (!start.disabled) {
+        const mode = modePicker.querySelector(":checked").value;
+        const options = mode === "talent"
+          ? { talent_targets: talentTarget.value, collect_talents: collectTalents.checked, collect_only: collectOnly.checked }
+          : { target: picker.querySelector(":checked").value };
+        control("/api/start", { mode, ...options });
+      }
     });
     stop.addEventListener("click", () => control("/api/stop", {}));
     paint();

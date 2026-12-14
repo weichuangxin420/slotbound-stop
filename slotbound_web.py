@@ -4,6 +4,7 @@
 #     "mss>=10.1,<11",
 #     "numpy>=2,<3",
 #     "opencv-python-headless>=4.10,<5",
+#     "rapidocr-onnxruntime>=1.4,<2",
 # ]
 # ///
 """Serve the Slotbound controls on the Windows desktop that runs the game."""
@@ -22,11 +23,13 @@ import cv2
 import numpy as np
 
 from slotbound_stop import LiveStatus, RunStopped, SYMBOLS, load_reader, run_live
+from slotbound_talent import DEFAULT_TALENTS, TalentCollection, parse_talent_targets, run_talent_live
 
 
 HERE = Path(__file__).resolve().parent
 CHOSEN_TARGETS = ("any", *SYMBOLS)
-TERMINAL_PHASES = {"complete", "stopped", "error"}
+MODES = ("single", "continuous", "talent")
+TERMINAL_PHASES = {"complete", "talent_found", "stopped", "error"}
 
 
 class Assistant:
@@ -35,30 +38,70 @@ class Assistant:
         self.lock = Lock()
         self.cancelled = Event()
         self.worker = None
+        self.mode = "single"
         self.selection = "any"
+        self.talent_targets = DEFAULT_TALENTS
+        self.collect_talents = True
+        self.talent_collection = TalentCollection()
         self.status = LiveStatus("idle", None)
-        self.message = ""
 
-    def start(self, selection):
+    def start(self, selection, mode="single", talent_targets=DEFAULT_TALENTS, collect_talents=True):
         with self.lock:
             if self.worker is not None:
                 return False
             self.cancelled.clear()
+            self.mode = mode
             self.selection = selection
-            target = None if selection == "any" else selection
-            self.status = LiveStatus("starting", target)
-            self.message = ""
-            self.worker = Thread(target=self.run, args=(target,), daemon=True)
+            message = ""
+            if mode == "talent":
+                self.talent_targets = talent_targets
+                self.collect_talents = collect_talents
+                message = f"目标天赋为{'、'.join(talent_targets)}。" if talent_targets else "正在启动天赋收集。"
+            target = selection if mode == "single" and selection != "any" else None
+            self.status = LiveStatus(
+                "starting",
+                target,
+                message=message,
+                talents=self.talent_collection.names(),
+            )
+            self.worker = Thread(
+                target=self.run,
+                args=(target, mode, talent_targets, collect_talents),
+                daemon=True,
+            )
             self.worker.start()
             return True
+
+    def select(self, selection):
+        with self.lock:
+            self.selection = selection
+
+    def next_target(self):
+        with self.lock:
+            return None if self.selection == "any" else self.selection
 
     def report(self, status):
         with self.lock:
             self.status = status
 
-    def run(self, target):
+    def run(self, target, mode, talent_targets, collect_talents):
         try:
-            run_live(self.reader, target, on_status=self.report, stop_requested=self.cancelled.is_set)
+            if mode == "talent":
+                run_talent_live(
+                    talent_targets,
+                    on_status=self.report,
+                    stop_requested=self.cancelled.is_set,
+                    collection=self.talent_collection,
+                    collect_talents=collect_talents,
+                )
+            else:
+                run_live(
+                    self.reader,
+                    target,
+                    on_status=self.report,
+                    stop_requested=self.cancelled.is_set,
+                    target_for_round=self.next_target if mode == "continuous" else None,
+                )
         except RunStopped as error:
             self.fail(str(error))
         except Exception:
@@ -70,8 +113,7 @@ class Assistant:
 
     def fail(self, message):
         with self.lock:
-            self.status = replace(self.status, phase="error")
-            self.message = message
+            self.status = replace(self.status, phase="error", message=message)
 
     def stop(self):
         with self.lock:
@@ -84,7 +126,17 @@ class Assistant:
             busy = self.worker is not None
             if busy and self.cancelled.is_set() and status["phase"] not in TERMINAL_PHASES:
                 status["phase"] = "stopping"
-            return dict(status, busy=busy, selection=self.selection, message=self.message)
+            return dict(
+                status,
+                busy=busy,
+                mode=self.mode,
+                selection=self.selection,
+                talent_targets=self.talent_targets,
+                talent_target="、".join(self.talent_targets),
+                collect_talents=self.collect_talents,
+                collect_only=not self.talent_targets,
+                talents=self.talent_collection.names(),
+            )
 
 
 def symbol_assets(reader):
@@ -144,12 +196,12 @@ class ControlsHandler(BaseHTTPRequestHandler):
         if not self.local_host() or self.headers.get("Origin") != self.server.origin:
             self.send_json(403, {"error": "请从本机助手页面操作。"})
             return
-        if self.path not in ("/api/start", "/api/stop"):
+        if self.path not in ("/api/start", "/api/selection", "/api/stop"):
             self.send_json(404, {"error": "操作不存在。"})
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 512 or self.headers.get_content_type() != "application/json":
+            if not 0 < size <= 1024 or self.headers.get_content_type() != "application/json":
                 raise ValueError("Invalid request body")
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
@@ -159,13 +211,42 @@ class ControlsHandler(BaseHTTPRequestHandler):
             return
         assistant = self.server.assistant
         if self.path == "/api/start":
+            mode = body.get("mode", "single")
+            if mode not in MODES:
+                self.send_json(400, {"error": "请选择一种监听模式。"})
+                return
+            target = body.get("target")
+            talent_targets = DEFAULT_TALENTS
+            collect_talents = True
+            if mode == "talent":
+                collect_talents = body.get("collect_talents", True)
+                collect_only = body.get("collect_only", False)
+                if not isinstance(collect_talents, bool) or not isinstance(collect_only, bool):
+                    self.send_json(400, {"error": "收集天赋选项无效。"})
+                    return
+                if collect_only:
+                    talent_targets = ()
+                    collect_talents = True
+                else:
+                    names = body.get("talent_targets", body.get("talent_target", DEFAULT_TALENTS))
+                    try:
+                        talent_targets = parse_talent_targets(names)
+                    except ValueError as error:
+                        self.send_json(400, {"error": str(error)})
+                        return
+                target = "any"
+            elif target not in CHOSEN_TARGETS:
+                self.send_json(400, {"error": "请选择一个图标。"})
+                return
+            if not assistant.start(target, mode, talent_targets, collect_talents):
+                self.send_json(409, {"error": "已有监听正在运行。"})
+                return
+        elif self.path == "/api/selection":
             target = body.get("target")
             if target not in CHOSEN_TARGETS:
                 self.send_json(400, {"error": "请选择一个图标。"})
                 return
-            if not assistant.start(target):
-                self.send_json(409, {"error": "已有一轮监听正在运行。"})
-                return
+            assistant.select(target)
         else:
             assistant.stop()
         self.send_json(200, assistant.snapshot())

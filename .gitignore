@@ -1,6 +1,9 @@
 /.slotbound-calibration/
 /slotbound_symbols.npz
 /slotbound_symbols.npz.tmp
+/talent_collection.json
+/talent_collection.json.tmp
+/talent_collection.json.lock
 .venv/
 __pycache__/
 *.pyc

@@ -45,6 +45,8 @@ MAX_COLOR_ERROR = 37.0
 CLICK_FRAME_MAX_AGE = 0.018
 STOP_SETTLE_SECONDS = 0.08
 STOP_VERIFY_SECONDS = 1.5
+WATCH_INTERVAL = 0.02
+STOP_CLEAR_SECONDS = 0.15
 DEFAULT_TIMEOUT = 300
 TEMPLATE_FILE = Path(__file__).with_name("slotbound_symbols.npz")
 
@@ -149,6 +151,45 @@ class RunStopped(RuntimeError):
     """The spin can no longer be verified as the requested result."""
 
 
+class ReelMotion:
+    """Detect vertical translation in the reel behind an available STOP."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.previous = None
+        self.previous_active = (False, False, False)
+        self.moving = (False, False, False)
+
+    def ready(self, panel, active):
+        if not any(active):
+            self.reset()
+            return False
+        current = cv2.cvtColor(panel[22:252], cv2.COLOR_BGR2GRAY)
+        moving = tuple(
+            bool(enabled and was_enabled and self.previous is not None and self.shifted(current, x))
+            for x, enabled, was_enabled in zip(COLUMN_CENTERS, active, self.previous_active)
+        )
+        ready = any(now and before for now, before in zip(moving, self.moving))
+        self.previous = current
+        self.previous_active = active
+        self.moving = moving
+        return ready
+
+    def shifted(self, current, x):
+        max_shift = 34
+        previous_strip = self.previous[:, x - 28:x + 28]
+        interior = current[max_shift:-max_shift, x - 28:x + 28]
+        correlations = cv2.matchTemplate(previous_strip, interior, cv2.TM_CCOEFF_NORMED)[:, 0]
+        best = int(np.argmax(correlations))
+        return (
+            abs(best - max_shift) >= 3
+            and correlations[best] >= 0.85
+            and correlations[best] - correlations[max_shift] >= 0.06
+        )
+
+
 def load_reader():
     if not TEMPLATE_FILE.is_file():
         raise RunStopped("请先运行校准工具生成 slotbound_symbols.npz。使用方法见 README。")
@@ -170,8 +211,9 @@ class Spin:
         self.confirmed[column] = match.symbols
         print(f"第 {column + 1} 列已确认 {match.description()}。", flush=True)
 
-    def choose(self, panel, now):
-        active = self.reader.stop_buttons(panel)
+    def choose(self, panel, now, active=None):
+        if active is None:
+            active = self.reader.stop_buttons(panel)
         self.seen_stop = self.seen_stop or any(active)
         if not self.seen_stop:
             return None
@@ -192,7 +234,7 @@ class Spin:
             if is_active:
                 self.inactive_since.pop(column, None)
                 if column in self.confirmed:
-                    raise RunStopped("转轴已经进入新一轮，请重新启动助手。")
+                    raise RunStopped("转轴已经进入新一轮，本轮匹配结束。")
             elif column not in self.confirmed:
                 match = self.reader.match(panel, column, self.target, moving=False)
                 if match is not None:
@@ -243,8 +285,22 @@ class MouseInput(ct.Structure):
     ]
 
 
+class KeyboardInput(ct.Structure):
+    _fields_ = [
+        ("virtual_key", win.WORD),
+        ("scan_code", win.WORD),
+        ("flags", win.DWORD),
+        ("time", win.DWORD),
+        ("extra_info", ct.c_size_t),
+    ]
+
+
+class InputPayload(ct.Union):
+    _fields_ = [("keyboard", KeyboardInput), ("mouse", MouseInput)]
+
+
 class Input(ct.Structure):
-    _fields_ = [("kind", win.DWORD), ("mouse", MouseInput)]
+    _fields_ = [("kind", win.DWORD), ("payload", InputPayload)]
 
 
 @dataclass(frozen=True)
@@ -271,8 +327,24 @@ def capture_panel(grabber, viewport):
     return panel
 
 
+def capture_client(grabber, viewport):
+    """Capture the complete 1280 × 720 Slotbound client area."""
+    left, top = viewport.screen_point(0, 0)
+    right, bottom = viewport.screen_point(*CLIENT_SIZE)
+    captured = np.asarray(grabber.grab({
+        "left": left,
+        "top": top,
+        "width": right - left,
+        "height": bottom - top,
+    }))
+    client = cv2.cvtColor(captured, cv2.COLOR_BGRA2BGR)
+    if client.shape[:2] != (CLIENT_SIZE[1], CLIENT_SIZE[0]):
+        client = cv2.resize(client, CLIENT_SIZE, interpolation=cv2.INTER_LINEAR)
+    return client
+
+
 class GameWindow:
-    def __init__(self):
+    def __init__(self, *, allow_missing=False):
         self.api = ct.WinDLL("user32", use_last_error=True)
         signatures = {
             "SetThreadDpiAwarenessContext": ((win.HANDLE,), win.HANDLE),
@@ -287,15 +359,21 @@ class GameWindow:
             "GetAncestor": ((win.HWND, win.UINT), win.HWND),
             "GetSystemMetrics": ((ct.c_int,), ct.c_int),
             "SendInput": ((win.UINT, ct.POINTER(Input), ct.c_int), win.UINT),
+            "MapVirtualKeyW": ((win.UINT, win.UINT), win.UINT),
+            "SetCursorPos": ((ct.c_int, ct.c_int), win.BOOL),
         }
         for name, (args, result) in signatures.items():
             function = getattr(self.api, name)
             function.argtypes = args
             function.restype = result
         self.api.SetThreadDpiAwarenessContext(win.HANDLE(-4))  # Per-monitor DPI aware v2.
-        self.handle = self.api.FindWindowW(None, "Slotbound")
-        if not self.handle:
+        self.find()
+        if not self.handle and not allow_missing:
             raise RunStopped("请先打开 Slotbound 游戏窗口。")
+
+    def find(self):
+        self.handle = self.api.FindWindowW(None, "Slotbound")
+        return self.handle
 
     def foreground(self):
         return self.api.GetForegroundWindow() == self.handle and not self.api.IsIconic(self.handle)
@@ -313,24 +391,68 @@ class GameWindow:
         )
 
     def click_stop(self, viewport, column, frame_started):
+        return self._click_at(
+            viewport, PANEL_X + COLUMN_CENTERS[column], PANEL_Y + STOP_CENTER_Y, frame_started,
+        )
+
+    def click_menu(self, viewport, x, y):
+        """Click a menu item at a verified client coordinate."""
+        return self._click_at(viewport, x, y)
+
+    def _client_point(self, viewport, x, y):
         if not self.foreground() or self.viewport() != viewport:
-            return False
-        x, y = viewport.screen_point(PANEL_X + COLUMN_CENTERS[column], PANEL_Y + STOP_CENTER_Y)
+            return None
+        if not (0 <= x < CLIENT_SIZE[0] and 0 <= y < CLIENT_SIZE[1]):
+            return None
+        x, y = viewport.screen_point(x, y)
         hit = self.api.WindowFromPoint(win.POINT(x, y))
         if not hit or self.api.GetAncestor(hit, 2) != self.handle:
+            return None
+        return x, y
+
+    def _click_at(self, viewport, x, y, frame_started=None):
+        point = self._client_point(viewport, x, y)
+        if point is None:
             return False
+        x, y = point
         left, top, width, height = (self.api.GetSystemMetrics(index) for index in (76, 77, 78, 79))
         x = round((x - left) * 65535 / (width - 1))
         y = round((y - top) * 65535 / (height - 1))
         events = (Input * 3)(
-            Input(0, MouseInput(x, y, 0, 0xC001, 0, 0)),
-            Input(0, MouseInput(0, 0, 0, 0x0002, 0, 0)),
-            Input(0, MouseInput(0, 0, 0, 0x0004, 0, 0)),
+            Input(0, InputPayload(mouse=MouseInput(x, y, 0, 0xC001, 0, 0))),
+            Input(0, InputPayload(mouse=MouseInput(0, 0, 0, 0x0002, 0, 0))),
+            Input(0, InputPayload(mouse=MouseInput(0, 0, 0, 0x0004, 0, 0))),
         )
-        if time.perf_counter() - frame_started > CLICK_FRAME_MAX_AGE:
+        if frame_started is not None and time.perf_counter() - frame_started > CLICK_FRAME_MAX_AGE:
             return False
         if self.api.SendInput(len(events), events, ct.sizeof(Input)) != len(events):
-            raise RunStopped("Windows 未能完整发送 STOP 点击，请检查这一列的状态。")
+            action = "STOP" if frame_started is not None else "菜单"
+            raise RunStopped(f"Windows 未能完整发送{action}点击，请检查游戏当前界面。")
+        return True
+
+    def move_mouse(self, viewport, x, y):
+        """Move the cursor without pressing a mouse button."""
+        point = self._client_point(viewport, x, y)
+        return point is not None and bool(self.api.SetCursorPos(*point))
+
+    def press_key(self, key, *, viewport=None):
+        """Send one key press to the foreground Slotbound window."""
+        if key != "escape":
+            raise ValueError(f"Unsupported Slotbound key: {key}")
+        if not self.foreground() or (viewport is not None and self.viewport() != viewport):
+            return False
+        scan = self.api.MapVirtualKeyW(0x1B, 0)
+        if not scan:
+            return False
+        down = Input(1, InputPayload(keyboard=KeyboardInput(0, scan, 0x08, 0, 0)))
+        up = Input(1, InputPayload(keyboard=KeyboardInput(0, scan, 0x0A, 0, 0)))
+        if self.api.SendInput(1, ct.byref(down), ct.sizeof(down)) != 1:
+            return False
+        try:
+            time.sleep(0.07)
+        finally:
+            if self.api.SendInput(1, ct.byref(up), ct.sizeof(up)) != 1:
+                raise RunStopped("Windows 未能释放 Esc，请按一下 Esc 后检查当前界面。")
         return True
 
 
@@ -341,55 +463,129 @@ class LiveStatus:
     confirmed: tuple[int, ...] = ()
     pending: int | None = None
     symbols: tuple[tuple[str, ...], ...] = ((), (), ())
+    message: str = ""
+    talents: tuple[str, ...] = ()
 
 
-def run_live(reader, target, timeout=DEFAULT_TIMEOUT, *, on_status=None, stop_requested=None):
-    game = GameWindow()
-    spin = Spin(reader, target)
+def run_live(reader, target, timeout=DEFAULT_TIMEOUT, *, on_status=None, stop_requested=None, target_for_round=None):
+    """Run one spin, or monitor successive spins with a fresh target callback."""
+    continuous = target_for_round is not None
+    game = GameWindow(allow_missing=continuous)
+    spin = None if continuous else Spin(reader, target)
+    deadline = None if continuous else time.perf_counter() + timeout
+    phase = "waiting_spin"
+    message = ""
+    motion = ReelMotion()
+    clear_since = None
+    previous_viewport = None
 
     previous = None
 
-    def report(phase):
+    def report(status_phase):
         nonlocal previous
         if on_status is not None:
-            pending = spin.pending[0] if spin.pending else None
-            symbols = tuple(spin.confirmed.get(column, ()) for column in range(3))
-            status = LiveStatus(phase, spin.target, tuple(sorted(spin.confirmed)), pending, symbols)
+            if spin is None:
+                status = LiveStatus(status_phase, None, message=message)
+            else:
+                pending = spin.pending[0] if spin.pending else None
+                symbols = tuple(spin.confirmed.get(column, ()) for column in range(3))
+                status = LiveStatus(
+                    status_phase, spin.target, tuple(sorted(spin.confirmed)), pending, symbols, message,
+                )
             if status != previous:
                 on_status(status)
                 previous = status
 
-    label = SYMBOLS[target] if target else "任意一种"
-    print(f"本轮目标为{label}。请切回有红色 STOP 的 Slotbound 窗口。Esc 退出。", flush=True)
-    deadline = time.perf_counter() + timeout
+    def end_round(result):
+        nonlocal phase, message, deadline, clear_since
+        print(result, flush=True)
+        spin.pending = None
+        phase, message = "waiting_end", result
+        deadline = clear_since = None
+        motion.reset()
+        report(phase)
+
+    if continuous:
+        print("已启动长期监听。请切回 Slotbound 窗口。Esc 退出。", flush=True)
+    else:
+        label = SYMBOLS[target] if target else "任意一种"
+        print(f"本轮目标为{label}。请切回有红色 STOP 的 Slotbound 窗口。Esc 退出。", flush=True)
     with MSS() as grabber:
-        while time.perf_counter() < deadline:
+        while True:
             if (stop_requested and stop_requested()) or (game.api.GetAsyncKeyState(0x1B) & 0x8000):
                 print("已退出。")
                 report("stopped")
                 return 0
-            if not game.api.IsWindow(game.handle):
-                raise RunStopped("Slotbound 窗口已关闭。")
+            now = time.perf_counter()
+            if deadline is not None and now >= deadline:
+                result = f"已等待 {timeout:g} 秒，确认了 {len(spin.confirmed)} 列。"
+                if not continuous:
+                    raise RunStopped(result)
+                end_round(result)
+            if not game.handle or not game.api.IsWindow(game.handle):
+                if not continuous:
+                    raise RunStopped("Slotbound 窗口已关闭。")
+                if phase == "spinning":
+                    end_round("游戏窗口已关闭，本轮匹配结束。")
+                phase, clear_since, previous_viewport = "waiting_spin", None, None
+                motion.reset()
+                if not game.find():
+                    report("waiting_window")
+                    time.sleep(0.2)
+                    continue
             if not game.foreground():
+                motion.reset()
+                clear_since = None
                 report("waiting_window")
                 time.sleep(0.035)
                 continue
             viewport = game.viewport()
+            if viewport != previous_viewport:
+                motion.reset()
+                clear_since = None
+                previous_viewport = viewport
             frame_started = time.perf_counter()
             panel = capture_panel(grabber, viewport)
-            choice = spin.choose(panel, time.perf_counter())
+            now = time.perf_counter()
+            active = reader.stop_buttons(panel) if continuous else None
+            if continuous and phase == "waiting_end":
+                if any(active):
+                    clear_since = None
+                elif clear_since is None:
+                    clear_since = now
+                elif now - clear_since >= STOP_CLEAR_SECONDS:
+                    phase = "waiting_spin"
+                report(phase)
+                time.sleep(WATCH_INTERVAL)
+                continue
+            if continuous and phase == "waiting_spin":
+                if not motion.ready(panel, active):
+                    report(phase)
+                    time.sleep(WATCH_INTERVAL)
+                    continue
+                spin = Spin(reader, target_for_round())
+                phase, message, deadline = "spinning", "", now + timeout
+                report(phase)
+
+            try:
+                choice = spin.choose(panel, now, active)
+            except RunStopped as error:
+                if not continuous:
+                    raise
+                end_round(str(error))
+                continue
             if spin.complete:
-                if spin.target:
-                    print(f"完成，九格都符合{SYMBOLS[spin.target]}目标。")
-                else:
-                    print("完成，九格都是小丑帽。")
+                result = f"完成，九格都符合{SYMBOLS[spin.target]}目标。" if spin.target else "完成，九格都是小丑帽。"
+                if continuous:
+                    end_round(result)
+                    continue
+                print(result)
                 report("complete")
                 return 0
             if choice is not None and not (stop_requested and stop_requested()) and game.click_stop(viewport, choice[0], frame_started):
                 spin.clicked(*choice, time.perf_counter())
             report("spinning" if spin.seen_stop else "waiting_spin")
             time.sleep(0.002)
-    raise RunStopped(f"已等待 {timeout:g} 秒，确认了 {len(spin.confirmed)} 列。")
 
 
 def inspect_frame(reader, file, target):
